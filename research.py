@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 
 # Open AI
 from openai import AsyncOpenAI
-from openai.types.chat import ChatCompletionMessage
 
 # Resonate HQ
 from resonate.resonate import Resonate
@@ -57,7 +56,7 @@ Be concise and respond in plain English. Avoid repeating the topic verbatim in t
 """
 
 
-async def prompt(ctx: Context, messages: list, has_tool_access: bool) -> ChatCompletionMessage:
+async def prompt(ctx: Context, messages: list, has_tool_access: bool) -> dict:
     params = {
         "model": "gpt-5",
         "messages": messages,
@@ -67,7 +66,7 @@ async def prompt(ctx: Context, messages: list, has_tool_access: bool) -> ChatCom
         params["tools"] = TOOLS
 
     response = await aiclient.chat.completions.create(**params)
-    return response.choices[0].message
+    return response.choices[0].message.model_dump(exclude_none=True)
 
 
 async def research(ctx: Context, topic: str, depth: int) -> str:
@@ -86,19 +85,19 @@ async def research(ctx: Context, topic: str, depth: int) -> str:
 
         # Handle parallel tool calls by recursively starting the deep research agent
         # and subsequently awaiting the results
-        if message.tool_calls:
+        if message.get("tool_calls"):
             handles = []
-            for tool_call in message.tool_calls:
-                tool_name = tool_call.function.name
-                tool_args = json.loads(tool_call.function.arguments)
+            for tool_call in message["tool_calls"]:
+                tool_name = tool_call["function"]["name"]
+                tool_args = json.loads(tool_call["function"]["arguments"])
                 if tool_name == "research":
                     handle = ctx.run(research, tool_args["topic"], depth - 1)
                     handles.append((tool_call, handle))
             for (tool_call, handle) in handles:
                 result = await handle
-                messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": result})
+                messages.append({"role": "tool", "tool_call_id": tool_call["id"], "content": result})
         else:
-            return message.content
+            return message.get("content")
 
 
 async def main() -> None:
