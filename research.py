@@ -15,11 +15,6 @@ from resonate.resonate import Resonate
 if TYPE_CHECKING:
     from resonate.context import Context
 
-aiclient = AsyncOpenAI(
-    api_key=os.environ.get("OPENAI_API_KEY"),
-    base_url=os.environ.get("OPENAI_BASE_URL"),
-)
-
 # --- Tool Definitions ---
 TOOLS = [
     {
@@ -57,6 +52,10 @@ Be concise and respond in plain English. Avoid repeating the topic verbatim in t
 
 
 async def prompt(ctx: Context, messages: list, has_tool_access: bool) -> dict:
+    # The OpenAI client lives in the ephemeral world: it is not serializable and
+    # must not be captured in durable state. Resonate injects it by type.
+    aiclient = ctx.get_dependency(AsyncOpenAI)
+
     params = {
         "model": "gpt-5",
         "messages": messages,
@@ -84,24 +83,34 @@ async def research(ctx: Context, topic: str, depth: int) -> str:
         messages.append(message)
 
         # Handle parallel tool calls by recursively starting the deep research agent
-        # and subsequently awaiting the results
+        # and subsequently awaiting the results.
+        #
+        # ctx.run() returns immediately with a future, so every subtopic is in
+        # flight before the first one is awaited -- the subtopics are researched
+        # concurrently, not one after another.
         if message.get("tool_calls"):
-            handles = []
+            futures = []
             for tool_call in message["tool_calls"]:
                 tool_name = tool_call["function"]["name"]
                 tool_args = json.loads(tool_call["function"]["arguments"])
                 if tool_name == "research":
-                    handle = ctx.run(research, tool_args["topic"], depth - 1)
-                    handles.append((tool_call, handle))
-            for (tool_call, handle) in handles:
-                result = await handle
+                    future = ctx.run(research, tool_args["topic"], depth - 1)
+                    futures.append((tool_call, future))
+            for (tool_call, future) in futures:
+                result = await future
                 messages.append({"role": "tool", "tool_call_id": tool_call["id"], "content": result})
         else:
             return message.get("content")
 
 
 async def main() -> None:
+    aiclient = AsyncOpenAI(
+        api_key=os.environ.get("OPENAI_API_KEY"),
+        base_url=os.environ.get("OPENAI_BASE_URL"),
+    )
+
     r = Resonate(url=os.environ.get("RESONATE_URL", "http://localhost:8001"))
+    r.with_dependency(aiclient)
     r.register(research)
     r.register(prompt)
 
